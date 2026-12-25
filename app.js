@@ -461,6 +461,85 @@ function getMatchBadge(item) {
   return null;
 }
 
+// Filter helper (Prompt 5): applies state and status filters without changing search ranking.
+function applyFilters(items, filters = {}) {
+  const stateFilter = String(filters.state ?? "").trim();
+  const statusFilter = String(filters.status ?? "").trim();
+  return items.filter((item) => {
+    const c = item.company || item;
+    if (stateFilter && c.state !== stateFilter) return false;
+    if (statusFilter && c.status !== statusFilter) return false;
+    return true;
+  });
+}
+
+// Compute counts for state & status dropdowns (always from the full dataset).
+function computeFacetCounts(preparedList) {
+  const states = {};
+  const statuses = {};
+  for (const c of preparedList) {
+    states[c.state] = (states[c.state] || 0) + 1;
+    statuses[c.status] = (statuses[c.status] || 0) + 1;
+  }
+  return { states, statuses };
+}
+
+// Combined search + browse + filter helper (reusable in tests).
+function searchAndFilter(preparedList, rawQuery, filters = {}) {
+  const stateFilter = String(filters.state ?? "").trim();
+  const statusFilter = String(filters.status ?? "").trim();
+  const hasFilters = Boolean(stateFilter || statusFilter);
+  const trimmed = String(rawQuery ?? "").trim();
+
+  if (!trimmed) {
+    if (!hasFilters) {
+      return {
+        mode: "empty",
+        queryType: "empty",
+        baseTotal: preparedList.length,
+        totalMatches: 0,
+        results: [],
+      };
+    }
+    const browseItems = preparedList.map((company) => ({
+      company,
+      score: 0,
+      matchedField: "browse",
+      matchType: "browse",
+      matchedTokens: [],
+      reason: "Shown by selected filter",
+    }));
+    const filtered = applyFilters(browseItems, { state: stateFilter, status: statusFilter });
+    filtered.sort((a, b) => a.company.name.localeCompare(b.company.name));
+    return {
+      mode: "browse",
+      queryType: "browse",
+      baseTotal: preparedList.length,
+      totalMatches: filtered.length,
+      results: filtered,
+    };
+  }
+
+  const searchRes = searchCompanies(preparedList, trimmed);
+  const filtered = applyFilters(searchRes.results, { state: stateFilter, status: statusFilter });
+  const withoutState = stateFilter
+    ? applyFilters(searchRes.results, { state: "", status: statusFilter }).length
+    : filtered.length;
+  const withoutStatus = statusFilter
+    ? applyFilters(searchRes.results, { state: stateFilter, status: "" }).length
+    : filtered.length;
+
+  return {
+    mode: "search",
+    queryType: searchRes.queryType,
+    baseTotal: searchRes.totalMatches,
+    totalMatches: filtered.length,
+    results: filtered,
+    withoutStateCount: withoutState,
+    withoutStatusCount: withoutStatus,
+  };
+}
+
 // Expose pure engine & formatters for tests/search-tests.html and Node checks.
 globalThis.FileSureSearch = {
   SCORING,
@@ -473,6 +552,9 @@ globalThis.FileSureSearch = {
   damerauLevenshtein,
   prepareCompanies,
   searchCompanies,
+  applyFilters,
+  computeFacetCounts,
+  searchAndFilter,
   formatDate,
   formatIndianCapital,
   highlightMatches,
@@ -495,10 +577,15 @@ function initApp() {
   const resultsSection = document.getElementById("results-section");
   const statusEl = document.getElementById("status");
   const capNoteEl = document.getElementById("cap-note");
+  const messagePanelEl = document.getElementById("message-panel");
   const retryBtn = document.getElementById("retry-btn");
   const searchForm = document.getElementById("search-form");
   const searchInput = document.getElementById("search-input");
   const clearBtn = document.getElementById("clear-btn");
+  const stateFilterEl = document.getElementById("state-filter");
+  const statusFilterEl = document.getElementById("status-filter");
+  const clearFiltersBtn = document.getElementById("clear-filters-btn");
+  const activeFiltersEl = document.getElementById("active-filters");
   const resultsEl = document.getElementById("results");
   const statusSummaryEl = document.getElementById("status-summary");
   const exampleChipsEl = document.getElementById("example-chips");
@@ -509,30 +596,77 @@ function initApp() {
   let preparedCompanies = [];
   let debounceTimer = null;
 
-  function showOnly(section) {
-    if (loadingState) loadingState.hidden = section !== "loading";
-    if (errorState) errorState.hidden = section !== "error";
-    if (emptyState) emptyState.hidden = section !== "empty";
-    if (resultsSection) resultsSection.hidden = section !== "results";
+  function getCurrentFilters() {
+    return {
+      state: stateFilterEl ? stateFilterEl.value : "",
+      status: statusFilterEl ? statusFilterEl.value : "",
+    };
+  }
+
+  function populateFilterOptions() {
+    const { states, statuses } = computeFacetCounts(preparedCompanies);
+    if (stateFilterEl) {
+      const current = stateFilterEl.value;
+      const sortedStates = Object.keys(states).sort((a, b) => a.localeCompare(b));
+      stateFilterEl.innerHTML =
+        `<option value="">All states (${preparedCompanies.length})</option>` +
+        sortedStates
+          .map((st) => `<option value="${escapeHtml(st)}">${escapeHtml(st)} (${states[st]})</option>`)
+          .join("");
+      stateFilterEl.value = current;
+    }
+    if (statusFilterEl) {
+      const current = statusFilterEl.value;
+      const order = ["Active", "Amalgamated", "Strike Off", "Under Liquidation"];
+      statusFilterEl.innerHTML =
+        `<option value="">All statuses (${preparedCompanies.length})</option>` +
+        order
+          .filter((s) => statuses[s] != null)
+          .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)} (${statuses[s]})</option>`)
+          .join("");
+      statusFilterEl.value = current;
+    }
+  }
+
+  function renderActiveFilterChips() {
+    const { state, status } = getCurrentFilters();
+    const hasAny = Boolean(state || status);
+    if (clearFiltersBtn) clearFiltersBtn.hidden = !hasAny;
+    if (!activeFiltersEl) return;
+    if (!hasAny) {
+      activeFiltersEl.hidden = true;
+      activeFiltersEl.innerHTML = "";
+      return;
+    }
+    const chips = [];
+    if (state) {
+      chips.push(
+        `<button type="button" class="filter-chip" data-clear-filter="state" aria-label="Remove state filter ${escapeHtml(state)}">State: ${escapeHtml(state)} <span aria-hidden="true">&times;</span></button>`
+      );
+    }
+    if (status) {
+      chips.push(
+        `<button type="button" class="filter-chip" data-clear-filter="status" aria-label="Remove status filter ${escapeHtml(status)}">Status: ${escapeHtml(status)} <span aria-hidden="true">&times;</span></button>`
+      );
+    }
+    activeFiltersEl.innerHTML = chips.join("");
+    activeFiltersEl.hidden = false;
   }
 
   function renderStatusSummary() {
     if (!statusSummaryEl) return;
     const order = ["Active", "Amalgamated", "Strike Off", "Under Liquidation"];
-    const counts = {};
-    for (const c of preparedCompanies) {
-      counts[c.status] = (counts[c.status] || 0) + 1;
-    }
+    const { statuses } = computeFacetCounts(preparedCompanies);
     statusSummaryEl.innerHTML = order
       .map((label) => {
-        const count = counts[label] || 0;
-        return `<div class="status-stat">
+        const count = statuses[label] || 0;
+        return `<button type="button" class="status-stat" data-status-pick="${escapeHtml(label)}">
           <div class="status-stat-label">
             <span class="status-dot ${statusSlug(label)}" aria-hidden="true"></span>
             <span>${escapeHtml(label)}</span>
           </div>
           <div class="status-stat-count">${count}</div>
-        </div>`;
+        </button>`;
       })
       .join("");
   }
@@ -543,42 +677,109 @@ function initApp() {
     }
   }
 
+  function showMessagePanel(html) {
+    if (!messagePanelEl) return;
+    messagePanelEl.innerHTML = html;
+    messagePanelEl.hidden = false;
+  }
+
+  function hideMessagePanel() {
+    if (!messagePanelEl) return;
+    messagePanelEl.hidden = true;
+    messagePanelEl.innerHTML = "";
+  }
+
   function renderResults(rawQuery) {
     const query = rawQuery.trim();
+    const filters = getCurrentFilters();
     updateClearButton();
+    renderActiveFilterChips();
 
-    if (!query) {
+    const outcome = searchAndFilter(preparedCompanies, query, filters);
+
+    if (outcome.mode === "empty") {
       showOnly("empty");
       if (capNoteEl) capNoteEl.hidden = true;
+      hideMessagePanel();
       resultsEl.innerHTML = "";
       statusEl.textContent = "";
       return;
     }
 
     showOnly("results");
-    const { queryType, totalMatches, results } = searchCompanies(preparedCompanies, query);
 
-    if (queryType === "too_short") {
+    if (outcome.queryType === "too_short") {
       if (capNoteEl) capNoteEl.hidden = true;
+      resultsEl.innerHTML = "";
       statusEl.textContent = "Type at least 2 characters to search.";
-      resultsEl.innerHTML = "";
+      showMessagePanel(
+        `<h2>Keep typing to search</h2>
+         <p>Enter at least 2 characters for a company name search, or clear the box to browse by state and status.</p>`
+      );
       return;
     }
 
-    if (totalMatches === 0) {
+    if (outcome.totalMatches === 0) {
       if (capNoteEl) capNoteEl.hidden = true;
-      statusEl.textContent = `0 companies match "${query}"`;
       resultsEl.innerHTML = "";
+
+      // Case A: search alone has matches, but active filters narrowed it to zero.
+      if (outcome.mode === "search" && outcome.baseTotal > 0 && (filters.state || filters.status)) {
+        statusEl.textContent = `0 companies match with active filters (${outcome.baseTotal} match without filters)`;
+        let detail = "";
+        const actions = [];
+        if (filters.state && !filters.status) {
+          detail = `${outcome.baseTotal} ${outcome.baseTotal === 1 ? "company matches" : "companies match"} your search, none in ${escapeHtml(filters.state)}.`;
+          actions.push(`<button type="button" class="btn-primary" data-action="clear-state">Clear state filter</button>`);
+        } else if (!filters.state && filters.status) {
+          detail = `${outcome.baseTotal} ${outcome.baseTotal === 1 ? "company matches" : "companies match"} your search, none with status ${escapeHtml(filters.status)}.`;
+          actions.push(`<button type="button" class="btn-primary" data-action="clear-status">Clear status filter</button>`);
+        } else {
+          detail = `${outcome.baseTotal} ${outcome.baseTotal === 1 ? "company matches" : "companies match"} your search, none in ${escapeHtml(filters.state)} with status ${escapeHtml(filters.status)}.`;
+          if (outcome.withoutStateCount > 0) {
+            actions.push(`<button type="button" class="btn-primary" data-action="clear-state">Clear state filter (${outcome.withoutStateCount} match)</button>`);
+          }
+          if (outcome.withoutStatusCount > 0) {
+            actions.push(`<button type="button" class="btn-secondary" data-action="clear-status">Clear status filter (${outcome.withoutStatusCount} match)</button>`);
+          }
+          actions.push(`<button type="button" class="btn-secondary" data-action="clear-filters">Clear all filters</button>`);
+        }
+        showMessagePanel(
+          `<h2>Hidden by filters</h2>
+           <p>${detail}</p>
+           <div class="message-actions">${actions.join("")}</div>`
+        );
+        return;
+      }
+
+      // Case B: truly no matches (or browse combination with 0 records)
+      const safeQuery = escapeHtml(query.slice(0, SCORING.MAX_QUERY_LENGTH));
+      statusEl.textContent =
+        outcome.mode === "browse"
+          ? "0 companies match these filters"
+          : `0 companies match "${query.slice(0, SCORING.MAX_QUERY_LENGTH)}"`;
+      showMessagePanel(
+        `<h2>No companies found</h2>
+         <p>We couldn&rsquo;t find any match${safeQuery ? ` for <strong>&ldquo;${safeQuery}&rdquo;</strong>` : ""}.</p>
+         <div class="message-actions">
+           ${filters.state || filters.status ? `<button type="button" class="btn-secondary" data-action="clear-filters">Clear filters</button>` : ""}
+           <button type="button" class="btn-primary" data-action="browse-all">Reset search</button>
+         </div>`
+      );
       return;
     }
 
-    const shown = results.slice(0, SCORING.MAX_DISPLAY);
-    const word = totalMatches === 1 ? "company matches" : "companies match";
-    statusEl.textContent = `${totalMatches} ${word} · best matches first`;
+    hideMessagePanel();
+    const shown = outcome.results.slice(0, SCORING.MAX_DISPLAY);
+    const word = outcome.totalMatches === 1 ? "company matches" : "companies match";
+    statusEl.textContent =
+      outcome.mode === "browse"
+        ? `${outcome.totalMatches} ${word} filters · sorted A–Z`
+        : `${outcome.totalMatches} ${word} · best matches first`;
 
     if (capNoteEl) {
-      if (totalMatches > SCORING.MAX_DISPLAY) {
-        capNoteEl.textContent = `Showing top ${SCORING.MAX_DISPLAY} of ${totalMatches} — add more of the name to narrow down.`;
+      if (outcome.totalMatches > SCORING.MAX_DISPLAY) {
+        capNoteEl.textContent = `Showing top ${SCORING.MAX_DISPLAY} of ${outcome.totalMatches} — add a state/status filter or more of the name to narrow down.`;
         capNoteEl.hidden = false;
       } else {
         capNoteEl.hidden = true;
@@ -773,6 +974,7 @@ function initApp() {
       if (datasetBadgeEl) {
         datasetBadgeEl.textContent = `Sample dataset · ${preparedCompanies.length} companies`;
       }
+      populateFilterOptions();
       renderStatusSummary();
       renderResults(searchInput.value);
     } catch (err) {
@@ -846,6 +1048,57 @@ function initApp() {
       toggleCardDetails(toggleBtn);
     }
   });
+
+  if (stateFilterEl) {
+    stateFilterEl.addEventListener("change", () => renderResults(searchInput.value));
+  }
+  if (statusFilterEl) {
+    statusFilterEl.addEventListener("change", () => renderResults(searchInput.value));
+  }
+  if (clearFiltersBtn) {
+    clearFiltersBtn.addEventListener("click", () => {
+      if (stateFilterEl) stateFilterEl.value = "";
+      if (statusFilterEl) statusFilterEl.value = "";
+      renderResults(searchInput.value);
+    });
+  }
+  if (activeFiltersEl) {
+    activeFiltersEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-clear-filter]");
+      if (!btn) return;
+      const which = btn.getAttribute("data-clear-filter");
+      if (which === "state" && stateFilterEl) stateFilterEl.value = "";
+      if (which === "status" && statusFilterEl) statusFilterEl.value = "";
+      renderResults(searchInput.value);
+    });
+  }
+  if (statusSummaryEl) {
+    statusSummaryEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-status-pick]");
+      if (!btn || !statusFilterEl) return;
+      statusFilterEl.value = btn.getAttribute("data-status-pick") || "";
+      renderResults(searchInput.value);
+    });
+  }
+  if (messagePanelEl) {
+    messagePanelEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-action]");
+      if (!btn) return;
+      const action = btn.getAttribute("data-action");
+      if (action === "clear-state" && stateFilterEl) stateFilterEl.value = "";
+      else if (action === "clear-status" && statusFilterEl) statusFilterEl.value = "";
+      else if (action === "clear-filters") {
+        if (stateFilterEl) stateFilterEl.value = "";
+        if (statusFilterEl) statusFilterEl.value = "";
+      } else if (action === "browse-all") {
+        searchInput.value = "";
+        if (stateFilterEl) stateFilterEl.value = "";
+        if (statusFilterEl) statusFilterEl.value = "";
+        searchInput.focus();
+      }
+      renderResults(searchInput.value);
+    });
+  }
 
   retryBtn.addEventListener("click", loadCompanies);
   loadCompanies();

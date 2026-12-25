@@ -14,7 +14,7 @@ Deadline: Sun 27 Dec 2026, 11:59 pm IST · Target submit: ≥2 hours early
 - [x] P2 Search engine: normalise, CIN, name/old-name scoring, fuzzy, threshold
 - [x] P3 Page design: FileSure purple, hero, empty state with example chips
 - [x] P4 Result cards: near-twin distinction, status pill, CIN copy, capital/date format, highlight, matched badge, expand detail
-- [ ] P5 Filters state/status + counts + chips + clear; zero-by-filter message
+- [x] P5 Filters state/status + counts + chips + clear; zero-by-filter message
 - [ ] P6 Edge states: no-results help, long/garbage input, loading/error, a11y, keyboard, URL state
 - [ ] P7 Tests page: all PLAN §7 cases pass; fix failures via Fix prompt, log AI mistakes
 - [ ] P8 Mobile polish 360px + desktop polish; contrast/focus check

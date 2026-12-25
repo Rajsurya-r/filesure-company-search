@@ -193,6 +193,27 @@
           add("Card badge", "Kaverya Tradng badge", "Close spelling", badge?.label ?? "none", badge?.label === "Close spelling");
         }
 
+        // Filters (Prompt 5)
+        {
+          const r = S.searchAndFilter(data, "Bluepeak", { state: "Kerala" });
+          const hasSoft = r.results.some((x) => x.company.name.includes("Bluepeak Software India"));
+          const allKerala = r.results.every((x) => x.company.state === "Kerala");
+          add("Filter", "Bluepeak + Kerala", "Includes Bluepeak Software India, all Kerala", `${r.totalMatches} hit(s); allKerala=${allKerala}; hasSoftware=${hasSoft}`, r.totalMatches > 0 && allKerala && hasSoft);
+        }
+        {
+          const r = S.searchAndFilter(data, "Kaveriya", { status: "Strike Off" });
+          const allStrike = r.results.every((x) => x.company.status === "Strike Off");
+          add("Filter", "Kaveriya + Strike Off", "5 Strike Off companies matching Kaveriya", `${r.totalMatches} hit(s); allStrikeOff=${allStrike}`, r.totalMatches === 5 && allStrike);
+        }
+        {
+          const r = S.searchAndFilter(data, "", { state: "Tamil Nadu", status: "Active" });
+          add("Filter browse", "Empty + Tamil Nadu + Active", "35 companies (matches CSV)", `${r.totalMatches} hit(s); mode=${r.mode}`, r.mode === "browse" && r.totalMatches === 35);
+        }
+        {
+          const r = S.searchAndFilter(data, "Everline Foods", { state: "Kerala" });
+          add("Filter zero-by-filter", "Everline Foods + Kerala", "baseTotal=1, totalMatches=0, withoutStateCount=1", `base=${r.baseTotal}, total=${r.totalMatches}, withoutState=${r.withoutStateCount}`, r.baseTotal === 1 && r.totalMatches === 0 && r.withoutStateCount === 1);
+        }
+
         const passed = tests.filter((t) => t.ok).length;
         summaryEl.textContent = `${passed} / ${tests.length} tests passed`;
         summaryEl.className = passed === tests.length ? "pass" : "fail";
