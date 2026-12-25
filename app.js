@@ -598,6 +598,13 @@ function initApp() {
   let debounceTimer = null;
   let lastWasTruncated = false;
 
+  function showOnly(section) {
+    if (loadingState) loadingState.hidden = section !== "loading";
+    if (errorState) errorState.hidden = section !== "error";
+    if (emptyState) emptyState.hidden = section !== "empty";
+    if (resultsSection) resultsSection.hidden = section !== "results";
+  }
+
   // Enforce max query length safely (handles pastes > 120 chars without breaking layout).
   function enforceMaxLength() {
     if (searchInput.value.length > SCORING.MAX_QUERY_LENGTH) {

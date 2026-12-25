@@ -16,7 +16,7 @@ Deadline: Sun 27 Dec 2026, 11:59 pm IST · Target submit: ≥2 hours early
 - [x] P4 Result cards: near-twin distinction, status pill, CIN copy, capital/date format, highlight, matched badge, expand detail
 - [x] P5 Filters state/status + counts + chips + clear; zero-by-filter message
 - [x] P6 Edge states: no-results help, long/garbage input, loading/error, a11y, keyboard, URL state
-- [ ] P7 Tests page: all PLAN §7 cases pass; fix failures via Fix prompt, log AI mistakes
+- [x] P7 Tests page: all PLAN §7 cases pass; fix failures via Fix prompt, log AI mistakes
 - [ ] P8 Mobile polish 360px + desktop polish; contrast/focus check
 - [ ] P9 README + deploy GitHub Pages; live link tested in private window + on phone
 
