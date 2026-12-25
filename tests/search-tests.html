@@ -152,6 +152,47 @@
           add("Security", "XSS escaping", "Tags escaped to entities", escaped, !escaped.includes("<img") && escaped.includes("&lt;img"));
         }
 
+        // Formatters & highlighting (Prompt 4)
+        {
+          const cap1 = S.formatIndianCapital(200000);
+          add("Formatter", "Capital 200000", "₹2 lakh", cap1, cap1 === "₹2 lakh");
+        }
+        {
+          const cap2 = S.formatIndianCapital(49900000);
+          add("Formatter", "Capital 49900000", "₹4.99 crore", cap2, cap2 === "₹4.99 crore");
+        }
+        {
+          const cap3 = S.formatIndianCapital(10000000);
+          add("Formatter", "Capital 10000000", "₹1 crore", cap3, cap3 === "₹1 crore");
+        }
+        {
+          const cap4 = S.formatIndianCapital(47400000);
+          add("Formatter", "Capital 47400000", "₹4.74 crore", cap4, cap4 === "₹4.74 crore");
+        }
+        {
+          const dt = S.formatDate("1991-10-04");
+          add("Formatter", "Date 1991-10-04", "4 Oct 1991", dt, dt === "4 Oct 1991");
+        }
+        {
+          const hl = S.highlightMatches('<b>Kaveriya</b> Trading', ["kaveriya"]);
+          add("Card highlight", "XSS-safe highlight", "Escapes <b>, wraps Kaveriya in <mark>", hl, !hl.includes("<b>") && hl.includes("<mark>Kaveriya</mark>"));
+        }
+        {
+          const r = S.searchCompanies(data, "Kaveriya Trading");
+          const distinctKeys = new Set(r.results.map((x) => `${x.company.state}|${x.company.company_number}|${x.company.incorporated}|${x.company.status}`));
+          add("Near-twin card", "6 Kaveriya Trading distinguishable", "6 unique (state+CIN+date+status) combinations", `${distinctKeys.size} unique of ${r.totalMatches}`, r.totalMatches === 6 && distinctKeys.size === 6);
+        }
+        {
+          const r = S.searchCompanies(data, "Everline Foods");
+          const badge = S.getMatchBadge(r.results[0]);
+          add("Card badge", "Everline Foods badge", "Matched old name", badge?.label ?? "none", badge?.label === "Matched old name");
+        }
+        {
+          const r = S.searchCompanies(data, "Kaverya Tradng");
+          const badge = S.getMatchBadge(r.results[0]);
+          add("Card badge", "Kaverya Tradng badge", "Close spelling", badge?.label ?? "none", badge?.label === "Close spelling");
+        }
+
         const passed = tests.filter((t) => t.ok).length;
         summaryEl.textContent = `${passed} / ${tests.length} tests passed`;
         summaryEl.className = passed === tests.length ? "pass" : "fail";

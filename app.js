@@ -396,7 +396,72 @@ function searchCompanies(preparedList, rawQuery) {
   };
 }
 
-// Expose pure engine for tests/search-tests.html and Node checks.
+// ---------- Formatters & safe highlighting (Prompt 4) ----------
+
+const MONTHS_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+// Format ISO date "1991-10-04" -> "4 Oct 1991" without timezone shifts.
+function formatDate(isoDate) {
+  const str = String(isoDate ?? "").trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+  if (!match) return str || "Not available";
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return str;
+  return `${day} ${MONTHS_SHORT[monthIdx]} ${year}`;
+}
+
+// Format Indian Rupee capital: 200000 -> "₹2 lakh", 49900000 -> "₹4.99 crore".
+function formatIndianCapital(amount) {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num < 0) return "Not available";
+  if (num >= 10000000) {
+    const crore = (num / 10000000).toFixed(2).replace(/\.?0+$/, "");
+    return `₹${crore} crore`;
+  }
+  if (num >= 100000) {
+    const lakh = (num / 100000).toFixed(2).replace(/\.?0+$/, "");
+    return `₹${lakh} lakh`;
+  }
+  return `₹${num.toLocaleString("en-IN")}`;
+}
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Safely highlight matched tokens with <mark> (raw text is HTML-escaped on every chunk).
+function highlightMatches(text, tokens) {
+  const raw = String(text ?? "");
+  const cleanTokens = [...new Set((tokens || []).map((t) => String(t).trim()).filter((t) => t.length >= 2))]
+    .sort((a, b) => b.length - a.length);
+  if (cleanTokens.length === 0) return escapeHtml(raw);
+
+  const pattern = new RegExp(`(${cleanTokens.map(escapeRegex).join("|")})`, "gi");
+  const parts = raw.split(pattern);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)))
+    .join("");
+}
+
+function getMatchBadge(item) {
+  if (item.matchedField === "cin") {
+    return { label: "Matched CIN", cls: "badge-cin" };
+  }
+  if (item.matchedField === "old_name") {
+    return { label: "Matched old name", cls: "badge-old" };
+  }
+  if (item.matchType === "fuzzy") {
+    return { label: "Close spelling", cls: "badge-fuzzy" };
+  }
+  return null;
+}
+
+// Expose pure engine & formatters for tests/search-tests.html and Node checks.
 globalThis.FileSureSearch = {
   SCORING,
   escapeHtml,
@@ -408,6 +473,10 @@ globalThis.FileSureSearch = {
   damerauLevenshtein,
   prepareCompanies,
   searchCompanies,
+  formatDate,
+  formatIndianCapital,
+  highlightMatches,
+  getMatchBadge,
 };
 
 // ---------- UI wiring (Prompt 3: styled page + empty state + keyboard shortcuts) ----------
@@ -517,18 +586,180 @@ function initApp() {
     }
 
     resultsEl.innerHTML = shown
-      .map((item) => {
-        const c = item.company;
-        const oldLine = c.old_name
-          ? `<div>Formerly: ${escapeHtml(c.old_name)}</div>`
-          : "";
-        return `<li class="result-row-placeholder">
-          <strong>${escapeHtml(c.name)}</strong>
-          <div>${escapeHtml(c.company_number)} &middot; ${escapeHtml(c.state)} &middot; ${escapeHtml(c.status)} &middot; match: ${escapeHtml(item.matchedField)}</div>
-          ${oldLine}
-        </li>`;
-      })
+      .map((item, idx) => renderCompanyCard(item, idx))
       .join("");
+  }
+
+  function renderCompanyCard(item, idx) {
+    const c = item.company;
+    const statusCls = statusSlug(c.status);
+    const badge = getMatchBadge(item);
+    const detailId = `detail-${idx}`;
+    const nameHtml =
+      item.matchedField === "name"
+        ? highlightMatches(c.name, item.matchedTokens)
+        : escapeHtml(c.name);
+    const oldNameHtml = c.old_name
+      ? item.matchedField === "old_name"
+        ? highlightMatches(c.old_name, item.matchedTokens)
+        : escapeHtml(c.old_name)
+      : "";
+    const cinHtml =
+      item.matchedField === "cin"
+        ? highlightMatches(c.company_number, item.matchedTokens)
+        : escapeHtml(c.company_number);
+
+    return `<li class="company-card">
+      <div class="card-top">
+        <div class="card-title-wrap">
+          <h3 class="card-title">
+            <button
+              type="button"
+              class="card-toggle"
+              aria-expanded="false"
+              aria-controls="${detailId}"
+            >
+              <span>${nameHtml}</span>
+            </button>
+          </h3>
+          ${
+            c.old_name
+              ? `<p class="card-old-name">Formerly: ${oldNameHtml}</p>`
+              : ""
+          }
+        </div>
+        <div class="card-badges">
+          <span class="status-pill status-${statusCls}">
+            <span class="status-dot ${statusCls}" aria-hidden="true"></span>
+            <span>${escapeHtml(c.status)}</span>
+          </span>
+          ${
+            badge
+              ? `<span class="match-badge ${badge.cls}">${escapeHtml(badge.label)}</span>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="card-meta">
+        <div class="meta-item">
+          <span class="meta-label">State</span>
+          <span class="meta-value">${escapeHtml(c.state)}</span>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">Incorporated</span>
+          <span class="meta-value tabular">${escapeHtml(formatDate(c.incorporated))}</span>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">Paid-up capital</span>
+          <span class="meta-value tabular">${escapeHtml(formatIndianCapital(c.paid_up_capital_inr))}</span>
+        </div>
+      </div>
+
+      <div class="card-bottom">
+        <div class="cin-row">
+          <span class="meta-label">CIN</span>
+          <code class="cin-code">${cinHtml}</code>
+          <button
+            type="button"
+            class="copy-btn"
+            data-copy="${escapeHtml(c.company_number)}"
+            aria-label="Copy CIN ${escapeHtml(c.company_number)}"
+          >
+            Copy
+          </button>
+        </div>
+        <button
+          type="button"
+          class="expand-btn"
+          aria-expanded="false"
+          aria-controls="${detailId}"
+        >
+          Details
+          <span class="expand-chevron" aria-hidden="true">&#9662;</span>
+        </button>
+      </div>
+
+      <div id="${detailId}" class="card-details" hidden>
+        <dl class="detail-grid">
+          <div>
+            <dt>Company name</dt>
+            <dd>${escapeHtml(c.name)}</dd>
+          </div>
+          <div>
+            <dt>Former name</dt>
+            <dd>${c.old_name ? escapeHtml(c.old_name) : "None recorded"}</dd>
+          </div>
+          <div>
+            <dt>CIN (company number)</dt>
+            <dd class="mono">${escapeHtml(c.company_number)}</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd>${escapeHtml(c.status)}</dd>
+          </div>
+          <div>
+            <dt>State</dt>
+            <dd>${escapeHtml(c.state)}</dd>
+          </div>
+          <div>
+            <dt>Incorporated</dt>
+            <dd class="tabular">${escapeHtml(formatDate(c.incorporated))} (${escapeHtml(c.incorporated)})</dd>
+          </div>
+          <div>
+            <dt>Paid-up capital</dt>
+            <dd class="tabular">${escapeHtml(formatIndianCapital(c.paid_up_capital_inr))} (₹${Number(c.paid_up_capital_inr).toLocaleString("en-IN")})</dd>
+          </div>
+          <div>
+            <dt>Why this matched</dt>
+            <dd>${escapeHtml(item.reason || "Matched search query")}</dd>
+          </div>
+        </dl>
+      </div>
+    </li>`;
+  }
+
+  function toggleCardDetails(trigger) {
+    const detailId = trigger.getAttribute("aria-controls");
+    if (!detailId) return;
+    const panel = document.getElementById(detailId);
+    const card = trigger.closest(".company-card");
+    if (!panel || !card) return;
+    const willOpen = panel.hidden;
+    panel.hidden = !willOpen;
+    card.querySelectorAll(`[aria-controls="${detailId}"]`).forEach((btn) => {
+      btn.setAttribute("aria-expanded", String(willOpen));
+    });
+    card.classList.toggle("is-expanded", willOpen);
+  }
+
+  async function copyToClipboard(text, btn) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const temp = document.createElement("textarea");
+        temp.value = text;
+        temp.style.position = "fixed";
+        temp.style.opacity = "0";
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand("copy");
+        document.body.removeChild(temp);
+      }
+      const original = btn.dataset.origLabel || btn.textContent.trim();
+      btn.dataset.origLabel = original;
+      btn.textContent = "Copied";
+      btn.classList.add("is-copied");
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.textContent = original;
+        btn.classList.remove("is-copied");
+      }, 1600);
+    } catch (err) {
+      console.error("Copy failed:", err);
+      btn.textContent = "Press Ctrl+C";
+    }
   }
 
   async function loadCompanies() {
@@ -601,6 +832,18 @@ function initApp() {
         clearTimeout(debounceTimer);
         renderResults("");
       }
+    }
+  });
+
+  resultsEl.addEventListener("click", (e) => {
+    const copyBtn = e.target.closest(".copy-btn");
+    if (copyBtn) {
+      copyToClipboard(copyBtn.getAttribute("data-copy") || "", copyBtn);
+      return;
+    }
+    const toggleBtn = e.target.closest(".card-toggle, .expand-btn");
+    if (toggleBtn) {
+      toggleCardDetails(toggleBtn);
     }
   });
 
