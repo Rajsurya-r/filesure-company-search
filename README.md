@@ -1,6 +1,8 @@
 # FileSure Company Search
 
-**Live link:** `https://<your-github-username>.github.io/filesure-company-search/` *(update after enabling GitHub Pages)*
+**Live link:** https://rajsurya-r.github.io/filesure-company-search/
+
+**Public GitHub repo:** https://github.com/Rajsurya-r/filesure-company-search
 
 A fast, static, zero-dependency company search app over the **600 fictional Indian company records** supplied for the FileSure Company Search task. Built with plain HTML, CSS, and JavaScript so every line is simple to read, explain, and modify live.
 
