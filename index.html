@@ -3,18 +3,130 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FileSure — Company Search</title>
+  <meta
+    name="description"
+    content="Search 600 sample Indian companies by name, old name, or CIN — handles misspellings and near-twin names."
+  />
+  <title>FileSure Company Search</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <main class="container">
-    <h1>FileSure Company Search</h1>
-    <label for="search-input">Search by name, old name, or CIN</label><br />
-    <input id="search-input" type="search" placeholder="Try Kaveriya Trading, Everline Foods, or a CIN" />
-    <p id="status" role="status" aria-live="polite">Loading company data…</p>
-    <button id="retry-btn" type="button" hidden>Retry</button>
-    <ul id="results"></ul>
+  <a class="skip-link" href="#search-input">Skip to search</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">FS</span>
+        <span class="brand-text">
+          <strong>FileSure</strong>
+          <span class="brand-sub">Company Search</span>
+        </span>
+      </div>
+      <span class="dataset-badge" id="dataset-badge">Sample dataset &middot; 600 companies</span>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <section class="hero" aria-labelledby="hero-title">
+      <h1 id="hero-title">Find any Indian company, even if you don&rsquo;t remember its exact name.</h1>
+      <p class="hero-sub">
+        Search by name, old name, or CIN. Spelling mistakes are okay.
+      </p>
+
+      <form id="search-form" class="search-form" role="search" novalidate>
+        <label for="search-input" class="sr-only">Search by company name, old name, or CIN</label>
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+            <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15z" />
+          </svg>
+          <input
+            id="search-input"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Try 'Kaveriya Trading', an old name, or a CIN&hellip;"
+            aria-describedby="search-hint"
+          />
+          <button
+            id="clear-btn"
+            class="clear-btn"
+            type="button"
+            aria-label="Clear search"
+            hidden
+          >
+            &times;
+          </button>
+          <button class="search-submit" type="submit">Search</button>
+        </div>
+        <p id="search-hint" class="search-hint">
+          Press <kbd>/</kbd> to focus &middot; <kbd>Esc</kbd> to clear
+        </p>
+      </form>
+    </section>
+
+    <section id="loading-state" class="state-card" role="status" aria-live="polite">
+      <div class="loading-bar" aria-hidden="true"></div>
+      <p>Loading sample company list&hellip;</p>
+    </section>
+
+    <section id="error-state" class="state-card state-error" role="alert" hidden>
+      <p id="error-message">Couldn&rsquo;t load the company list. Please refresh or try again.</p>
+      <button id="retry-btn" class="btn-primary" type="button">Retry</button>
+    </section>
+
+    <section id="empty-state" class="empty-state" hidden aria-label="Example searches and dataset summary">
+      <div class="empty-panel">
+        <h2 class="section-label">Try an example search</h2>
+        <div class="example-chips" id="example-chips">
+          <button type="button" class="chip" data-query="Kaverya Tradng">
+            <span class="chip-tag">Misspelling</span>
+            <span class="chip-text">Kaverya Tradng</span>
+          </button>
+          <button type="button" class="chip" data-query="Everline Foods">
+            <span class="chip-tag">Old name</span>
+            <span class="chip-text">Everline Foods</span>
+          </button>
+          <button type="button" class="chip" data-query="U91543WB1991PTC100411">
+            <span class="chip-tag">CIN</span>
+            <span class="chip-text">U91543WB1991PTC100411</span>
+          </button>
+          <button type="button" class="chip" data-query="Kaveriya Trading">
+            <span class="chip-tag">Near-twins</span>
+            <span class="chip-text">Kaveriya Trading</span>
+          </button>
+          <button type="button" class="chip" data-query="Mnahtan Logistics">
+            <span class="chip-tag">Swapped letters</span>
+            <span class="chip-text">Mnahtan Logistics</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="empty-panel">
+        <h2 class="section-label">Dataset overview by status</h2>
+        <div class="status-grid" id="status-summary"></div>
+      </div>
+    </section>
+
+    <section id="results-section" class="results-section" hidden aria-label="Search results">
+      <div class="results-header">
+        <p id="status" class="result-count" role="status" aria-live="polite"></p>
+      </div>
+      <p id="cap-note" class="cap-note" hidden></p>
+      <ul id="results" class="results-list"></ul>
+    </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>
+        <strong>Sample dataset notice:</strong> Contains 600 fictional Indian company records provided for the FileSure Company Search project. Not official MCA data.
+      </p>
+      <p class="footer-links">
+        <a href="tests/search-tests.html">Search test suite</a>
+      </p>
+    </div>
+  </footer>
+
   <script src="app.js"></script>
 </body>
 </html>

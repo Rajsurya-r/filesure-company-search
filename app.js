@@ -410,84 +410,199 @@ globalThis.FileSureSearch = {
   searchCompanies,
 };
 
-// ---------- Minimal UI wiring for Prompt 2 ----------
+// ---------- UI wiring (Prompt 3: styled page + empty state + keyboard shortcuts) ----------
+
+function statusSlug(status) {
+  return String(status ?? "")
+    .toLowerCase()
+    .replace(/\s+/g, "-");
+}
 
 function initApp() {
+  const loadingState = document.getElementById("loading-state");
+  const errorState = document.getElementById("error-state");
+  const errorMessage = document.getElementById("error-message");
+  const emptyState = document.getElementById("empty-state");
+  const resultsSection = document.getElementById("results-section");
   const statusEl = document.getElementById("status");
+  const capNoteEl = document.getElementById("cap-note");
   const retryBtn = document.getElementById("retry-btn");
+  const searchForm = document.getElementById("search-form");
   const searchInput = document.getElementById("search-input");
+  const clearBtn = document.getElementById("clear-btn");
   const resultsEl = document.getElementById("results");
-  if (!statusEl || !retryBtn) return;
+  const statusSummaryEl = document.getElementById("status-summary");
+  const exampleChipsEl = document.getElementById("example-chips");
+  const datasetBadgeEl = document.getElementById("dataset-badge");
+
+  if (!statusEl || !retryBtn || !searchInput || !resultsEl) return;
 
   let preparedCompanies = [];
   let debounceTimer = null;
 
-  function renderResults(query) {
-    if (!searchInput || !resultsEl) return;
-    if (!query.trim()) {
-      statusEl.textContent = `${preparedCompanies.length} companies loaded. Type a name, old name, or CIN above.`;
+  function showOnly(section) {
+    if (loadingState) loadingState.hidden = section !== "loading";
+    if (errorState) errorState.hidden = section !== "error";
+    if (emptyState) emptyState.hidden = section !== "empty";
+    if (resultsSection) resultsSection.hidden = section !== "results";
+  }
+
+  function renderStatusSummary() {
+    if (!statusSummaryEl) return;
+    const order = ["Active", "Amalgamated", "Strike Off", "Under Liquidation"];
+    const counts = {};
+    for (const c of preparedCompanies) {
+      counts[c.status] = (counts[c.status] || 0) + 1;
+    }
+    statusSummaryEl.innerHTML = order
+      .map((label) => {
+        const count = counts[label] || 0;
+        return `<div class="status-stat">
+          <div class="status-stat-label">
+            <span class="status-dot ${statusSlug(label)}" aria-hidden="true"></span>
+            <span>${escapeHtml(label)}</span>
+          </div>
+          <div class="status-stat-count">${count}</div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function updateClearButton() {
+    if (clearBtn) {
+      clearBtn.hidden = searchInput.value.length === 0;
+    }
+  }
+
+  function renderResults(rawQuery) {
+    const query = rawQuery.trim();
+    updateClearButton();
+
+    if (!query) {
+      showOnly("empty");
+      if (capNoteEl) capNoteEl.hidden = true;
       resultsEl.innerHTML = "";
+      statusEl.textContent = "";
       return;
     }
 
+    showOnly("results");
     const { queryType, totalMatches, results } = searchCompanies(preparedCompanies, query);
+
     if (queryType === "too_short") {
+      if (capNoteEl) capNoteEl.hidden = true;
       statusEl.textContent = "Type at least 2 characters to search.";
       resultsEl.innerHTML = "";
       return;
     }
+
     if (totalMatches === 0) {
-      statusEl.textContent = `No companies matched "${query}".`;
+      if (capNoteEl) capNoteEl.hidden = true;
+      statusEl.textContent = `0 companies match "${query}"`;
       resultsEl.innerHTML = "";
       return;
     }
 
     const shown = results.slice(0, SCORING.MAX_DISPLAY);
-    const capNote =
-      totalMatches > SCORING.MAX_DISPLAY
-        ? ` (showing top ${SCORING.MAX_DISPLAY})`
-        : "";
-    statusEl.textContent = `${totalMatches} companies match${capNote}`;
+    const word = totalMatches === 1 ? "company matches" : "companies match";
+    statusEl.textContent = `${totalMatches} ${word} · best matches first`;
+
+    if (capNoteEl) {
+      if (totalMatches > SCORING.MAX_DISPLAY) {
+        capNoteEl.textContent = `Showing top ${SCORING.MAX_DISPLAY} of ${totalMatches} — add more of the name to narrow down.`;
+        capNoteEl.hidden = false;
+      } else {
+        capNoteEl.hidden = true;
+      }
+    }
 
     resultsEl.innerHTML = shown
       .map((item) => {
         const c = item.company;
         const oldLine = c.old_name
-          ? ` | Formerly: ${escapeHtml(c.old_name)}`
+          ? `<div>Formerly: ${escapeHtml(c.old_name)}</div>`
           : "";
-        return `<li><strong>${escapeHtml(c.name)}</strong> [${escapeHtml(item.matchedField)}, score ${item.score}] — ${escapeHtml(c.company_number)} | ${escapeHtml(c.state)} | ${escapeHtml(c.status)}${oldLine}</li>`;
+        return `<li class="result-row-placeholder">
+          <strong>${escapeHtml(c.name)}</strong>
+          <div>${escapeHtml(c.company_number)} &middot; ${escapeHtml(c.state)} &middot; ${escapeHtml(c.status)} &middot; match: ${escapeHtml(item.matchedField)}</div>
+          ${oldLine}
+        </li>`;
       })
       .join("");
   }
 
   async function loadCompanies() {
-    statusEl.textContent = "Loading company data…";
-    retryBtn.hidden = true;
-
+    showOnly("loading");
     try {
       const response = await fetch(DATA_URL);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       if (!Array.isArray(data)) throw new Error("Expected an array of companies");
       preparedCompanies = prepareCompanies(data);
-      statusEl.textContent = `${preparedCompanies.length} companies loaded`;
-      if (searchInput && searchInput.value.trim()) {
-        renderResults(searchInput.value);
+      if (datasetBadgeEl) {
+        datasetBadgeEl.textContent = `Sample dataset · ${preparedCompanies.length} companies`;
       }
+      renderStatusSummary();
+      renderResults(searchInput.value);
     } catch (err) {
       console.error("Failed to load companies:", err);
-      statusEl.textContent =
-        "Couldn't load company list. Please refresh or click Retry.";
-      retryBtn.hidden = false;
+      if (errorMessage) {
+        errorMessage.textContent =
+          "Couldn't load the company list. Please refresh or click Retry.";
+      }
+      showOnly("error");
     }
   }
 
-  if (searchInput) {
-    searchInput.addEventListener("input", () => {
+  searchInput.addEventListener("input", () => {
+    updateClearButton();
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => renderResults(searchInput.value), SCORING.DEBOUNCE_MS);
+  });
+
+  if (searchForm) {
+    searchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
       clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => renderResults(searchInput.value), SCORING.DEBOUNCE_MS);
+      renderResults(searchInput.value);
     });
   }
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      searchInput.value = "";
+      clearTimeout(debounceTimer);
+      renderResults("");
+      searchInput.focus();
+    });
+  }
+
+  if (exampleChipsEl) {
+    exampleChipsEl.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-query]");
+      if (!chip) return;
+      searchInput.value = chip.getAttribute("data-query") || "";
+      clearTimeout(debounceTimer);
+      renderResults(searchInput.value);
+      searchInput.focus();
+    });
+  }
+
+  // Global keyboard shortcuts: "/" focuses search, "Esc" clears when focused or non-empty.
+  document.addEventListener("keydown", (e) => {
+    const tag = document.activeElement?.tagName;
+    if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    } else if (e.key === "Escape" && (document.activeElement === searchInput || searchInput.value)) {
+      if (searchInput.value) {
+        searchInput.value = "";
+        clearTimeout(debounceTimer);
+        renderResults("");
+      }
+    }
+  });
 
   retryBtn.addEventListener("click", loadCompanies);
   loadCompanies();
