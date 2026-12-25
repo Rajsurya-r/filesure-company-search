@@ -577,6 +577,7 @@ function initApp() {
   const resultsSection = document.getElementById("results-section");
   const statusEl = document.getElementById("status");
   const capNoteEl = document.getElementById("cap-note");
+  const lengthNoteEl = document.getElementById("length-note");
   const messagePanelEl = document.getElementById("message-panel");
   const retryBtn = document.getElementById("retry-btn");
   const searchForm = document.getElementById("search-form");
@@ -595,6 +596,73 @@ function initApp() {
 
   let preparedCompanies = [];
   let debounceTimer = null;
+  let lastWasTruncated = false;
+
+  // Enforce max query length safely (handles pastes > 120 chars without breaking layout).
+  function enforceMaxLength() {
+    if (searchInput.value.length > SCORING.MAX_QUERY_LENGTH) {
+      searchInput.value = searchInput.value.slice(0, SCORING.MAX_QUERY_LENGTH);
+      lastWasTruncated = true;
+    }
+    if (lengthNoteEl) {
+      if (lastWasTruncated && searchInput.value.length === SCORING.MAX_QUERY_LENGTH) {
+        lengthNoteEl.textContent = `Search trimmed to ${SCORING.MAX_QUERY_LENGTH} characters so results stay fast.`;
+        lengthNoteEl.hidden = false;
+      } else {
+        lengthNoteEl.hidden = true;
+        if (searchInput.value.length < SCORING.MAX_QUERY_LENGTH) lastWasTruncated = false;
+      }
+    }
+  }
+
+  // URL state (?q=&state=&status=) so searches are shareable and Back/Forward work.
+  function readUrlState() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return {
+        q: (params.get("q") || "").slice(0, SCORING.MAX_QUERY_LENGTH),
+        state: params.get("state") || "",
+        status: params.get("status") || "",
+      };
+    } catch {
+      return { q: "", state: "", status: "" };
+    }
+  }
+
+  function writeUrlState(push = false) {
+    try {
+      const params = new URLSearchParams();
+      const q = searchInput.value.trim();
+      const { state, status } = getCurrentFilters();
+      if (q) params.set("q", q);
+      if (state) params.set("state", state);
+      if (status) params.set("status", status);
+      const next = params.toString()
+        ? `${window.location.pathname}?${params.toString()}`
+        : window.location.pathname;
+      if (next === `${window.location.pathname}${window.location.search}`) return;
+      if (push) {
+        window.history.pushState(null, "", next);
+      } else {
+        window.history.replaceState(null, "", next);
+      }
+    } catch {
+      // Ignore history errors on restricted protocols (e.g. file://).
+    }
+  }
+
+  function applyUrlStateToInputs() {
+    const { q, state, status } = readUrlState();
+    searchInput.value = q;
+    if (stateFilterEl) {
+      const valid = Array.from(stateFilterEl.options).some((o) => o.value === state);
+      stateFilterEl.value = valid ? state : "";
+    }
+    if (statusFilterEl) {
+      const valid = Array.from(statusFilterEl.options).some((o) => o.value === status);
+      statusFilterEl.value = valid ? status : "";
+    }
+  }
 
   function getCurrentFilters() {
     return {
@@ -689,11 +757,15 @@ function initApp() {
     messagePanelEl.innerHTML = "";
   }
 
-  function renderResults(rawQuery) {
-    const query = rawQuery.trim();
+  function renderResults(rawQuery, urlMode = "none") {
+    enforceMaxLength();
+    const query = searchInput.value.trim();
     const filters = getCurrentFilters();
     updateClearButton();
     renderActiveFilterChips();
+
+    if (urlMode === "push") writeUrlState(true);
+    else if (urlMode === "replace") writeUrlState(false);
 
     const outcome = searchAndFilter(preparedCompanies, query, filters);
 
@@ -758,12 +830,22 @@ function initApp() {
         outcome.mode === "browse"
           ? "0 companies match these filters"
           : `0 companies match "${query.slice(0, SCORING.MAX_QUERY_LENGTH)}"`;
+      const isSymbolsOrScript = outcome.queryType === "symbols";
+      const introLine = isSymbolsOrScript
+        ? `We couldn&rsquo;t read company name letters or CIN digits in <strong>&ldquo;${safeQuery}&rdquo;</strong>. This sample dataset uses English company names and alphanumeric CINs.`
+        : `We couldn&rsquo;t find any match${safeQuery ? ` for <strong>&ldquo;${safeQuery}&rdquo;</strong>` : ""}.`;
       showMessagePanel(
         `<h2>No companies found</h2>
-         <p>We couldn&rsquo;t find any match${safeQuery ? ` for <strong>&ldquo;${safeQuery}&rdquo;</strong>` : ""}.</p>
+         <p>${introLine}</p>
+         <ul class="message-tips">
+           <li>Check the spelling or try fewer words.</li>
+           <li>Try an old company name (for example, <strong>Everline Foods</strong>).</li>
+           <li>Search with a full or partial CIN (for example, <strong>91543WB1991</strong>).</li>
+           ${filters.state || filters.status ? `<li>Clear the active state or status filter to widen your search.</li>` : ""}
+         </ul>
          <div class="message-actions">
            ${filters.state || filters.status ? `<button type="button" class="btn-secondary" data-action="clear-filters">Clear filters</button>` : ""}
-           <button type="button" class="btn-primary" data-action="browse-all">Reset search</button>
+           <button type="button" class="btn-primary" data-action="browse-all">Browse Active companies</button>
          </div>`
       );
       return;
@@ -975,37 +1057,40 @@ function initApp() {
         datasetBadgeEl.textContent = `Sample dataset · ${preparedCompanies.length} companies`;
       }
       populateFilterOptions();
+      applyUrlStateToInputs();
       renderStatusSummary();
-      renderResults(searchInput.value);
+      renderResults(searchInput.value, "none");
     } catch (err) {
       console.error("Failed to load companies:", err);
       if (errorMessage) {
         errorMessage.textContent =
-          "Couldn't load the company list. Please refresh or click Retry.";
+          "Couldn't load the company list right now. Check your connection or local server, then try again.";
       }
       showOnly("error");
     }
   }
 
   searchInput.addEventListener("input", () => {
+    enforceMaxLength();
     updateClearButton();
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => renderResults(searchInput.value), SCORING.DEBOUNCE_MS);
+    debounceTimer = setTimeout(() => renderResults(searchInput.value, "replace"), SCORING.DEBOUNCE_MS);
   });
 
   if (searchForm) {
     searchForm.addEventListener("submit", (e) => {
       e.preventDefault();
       clearTimeout(debounceTimer);
-      renderResults(searchInput.value);
+      renderResults(searchInput.value, "push");
     });
   }
 
   if (clearBtn) {
     clearBtn.addEventListener("click", () => {
       searchInput.value = "";
+      lastWasTruncated = false;
       clearTimeout(debounceTimer);
-      renderResults("");
+      renderResults("", "push");
       searchInput.focus();
     });
   }
@@ -1015,8 +1100,9 @@ function initApp() {
       const chip = e.target.closest("[data-query]");
       if (!chip) return;
       searchInput.value = chip.getAttribute("data-query") || "";
+      lastWasTruncated = false;
       clearTimeout(debounceTimer);
-      renderResults(searchInput.value);
+      renderResults(searchInput.value, "push");
       searchInput.focus();
     });
   }
@@ -1031,8 +1117,9 @@ function initApp() {
     } else if (e.key === "Escape" && (document.activeElement === searchInput || searchInput.value)) {
       if (searchInput.value) {
         searchInput.value = "";
+        lastWasTruncated = false;
         clearTimeout(debounceTimer);
-        renderResults("");
+        renderResults("", "push");
       }
     }
   });
@@ -1050,16 +1137,16 @@ function initApp() {
   });
 
   if (stateFilterEl) {
-    stateFilterEl.addEventListener("change", () => renderResults(searchInput.value));
+    stateFilterEl.addEventListener("change", () => renderResults(searchInput.value, "push"));
   }
   if (statusFilterEl) {
-    statusFilterEl.addEventListener("change", () => renderResults(searchInput.value));
+    statusFilterEl.addEventListener("change", () => renderResults(searchInput.value, "push"));
   }
   if (clearFiltersBtn) {
     clearFiltersBtn.addEventListener("click", () => {
       if (stateFilterEl) stateFilterEl.value = "";
       if (statusFilterEl) statusFilterEl.value = "";
-      renderResults(searchInput.value);
+      renderResults(searchInput.value, "push");
     });
   }
   if (activeFiltersEl) {
@@ -1069,7 +1156,7 @@ function initApp() {
       const which = btn.getAttribute("data-clear-filter");
       if (which === "state" && stateFilterEl) stateFilterEl.value = "";
       if (which === "status" && statusFilterEl) statusFilterEl.value = "";
-      renderResults(searchInput.value);
+      renderResults(searchInput.value, "push");
     });
   }
   if (statusSummaryEl) {
@@ -1077,7 +1164,7 @@ function initApp() {
       const btn = e.target.closest("[data-status-pick]");
       if (!btn || !statusFilterEl) return;
       statusFilterEl.value = btn.getAttribute("data-status-pick") || "";
-      renderResults(searchInput.value);
+      renderResults(searchInput.value, "push");
     });
   }
   if (messagePanelEl) {
@@ -1092,13 +1179,20 @@ function initApp() {
         if (statusFilterEl) statusFilterEl.value = "";
       } else if (action === "browse-all") {
         searchInput.value = "";
+        lastWasTruncated = false;
         if (stateFilterEl) stateFilterEl.value = "";
-        if (statusFilterEl) statusFilterEl.value = "";
+        if (statusFilterEl) statusFilterEl.value = "Active";
         searchInput.focus();
       }
-      renderResults(searchInput.value);
+      renderResults(searchInput.value, "push");
     });
   }
+
+  window.addEventListener("popstate", () => {
+    if (!preparedCompanies.length) return;
+    applyUrlStateToInputs();
+    renderResults(searchInput.value, "none");
+  });
 
   retryBtn.addEventListener("click", loadCompanies);
   loadCompanies();

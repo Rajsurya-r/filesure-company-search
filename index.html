@@ -61,6 +61,7 @@
         <p id="search-hint" class="search-hint">
           Press <kbd>/</kbd> to focus &middot; <kbd>Esc</kbd> to clear
         </p>
+        <p id="length-note" class="length-note" role="status" aria-live="polite" hidden></p>
       </form>
 
       <div class="filters-bar" id="filters-bar" aria-label="Filter companies">
@@ -85,12 +86,12 @@
 
     <section id="loading-state" class="state-card" role="status" aria-live="polite">
       <div class="loading-bar" aria-hidden="true"></div>
-      <p>Loading sample company list&hellip;</p>
+      <p>Loading the 600 sample companies&hellip;</p>
     </section>
 
     <section id="error-state" class="state-card state-error" role="alert" hidden>
-      <p id="error-message">Couldn&rsquo;t load the company list. Please refresh or try again.</p>
-      <button id="retry-btn" class="btn-primary" type="button">Retry</button>
+      <p id="error-message">Couldn&rsquo;t load the company list right now. Check your connection or local server, then try again.</p>
+      <button id="retry-btn" class="btn-primary" type="button">Try again</button>
     </section>
 
     <section id="empty-state" class="empty-state" hidden aria-label="Example searches and dataset summary">
