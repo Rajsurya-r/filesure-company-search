@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FileSure Search Tests</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; background: #f7f3fc; color: #1f1633; }
+    h1 { margin-bottom: 0.25rem; }
+    #summary { font-weight: 600; margin-bottom: 1rem; }
+    .pass { color: #166534; font-weight: 700; }
+    .fail { color: #991b1b; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2d9f3; }
+    th, td { text-align: left; padding: 0.65rem 0.75rem; border-bottom: 1px solid #eee7fa; vertical-align: top; font-size: 0.92rem; }
+    th { background: #ede4fa; }
+    code { background: #f3effa; padding: 0.1rem 0.3rem; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <h1>FileSure Search Engine Tests</h1>
+  <p id="summary">Running tests…</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Category</th>
+        <th>Case</th>
+        <th>Expected</th>
+        <th>Actual</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody id="test-rows"></tbody>
+  </table>
+
+  <script src="../app.js"></script>
+  <script>
+    (async function runTests() {
+      const summaryEl = document.getElementById("summary");
+      const tbody = document.getElementById("test-rows");
+      const S = globalThis.FileSureSearch;
+
+      try {
+        const res = await fetch("../data/companies.json");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const raw = await res.json();
+        const data = S.prepareCompanies(raw);
+
+        const tests = [];
+        function add(category, name, expected, actual, ok) {
+          tests.push({ category, name, expected, actual, ok: Boolean(ok) });
+        }
+
+        // Misspellings
+        {
+          const r = S.searchCompanies(data, "Kaverya Tradng");
+          const top = r.results[0];
+          const allKaveriyaTrading = r.results.every((x) => /kaveriya trading/i.test(x.company.name));
+          add("Misspelling", "Kaverya Tradng", "6 Kaveriya Trading companies at top", `${r.totalMatches} hit(s); top: ${top?.company.name ?? "none"} (${top?.matchType})`, r.totalMatches === 6 && allKaveriyaTrading);
+        }
+        {
+          const r = S.searchCompanies(data, "Bluepeek Softwere");
+          const top = r.results[0];
+          add("Misspelling", "Bluepeek Softwere", "Bluepeak Software India in top results", `${r.totalMatches} hit(s); top: ${top?.company.name ?? "none"}`, r.results.some((x) => x.company.name.includes("Bluepeak Software India")));
+        }
+        {
+          const r = S.searchCompanies(data, "Chandka Textils");
+          add("Misspelling", "Chandka Textils", "5 Chandika Textiles companies", `${r.totalMatches} hit(s); top: ${r.results[0]?.company.name ?? "none"}`, r.totalMatches === 5 && r.results.every((x) => /chandika textiles/i.test(x.company.name)));
+        }
+        {
+          const r = S.searchCompanies(data, "Mnahtan Logistics");
+          add("Transposition", "Mnahtan Logistics", "7 Manthan Logistics companies", `${r.totalMatches} hit(s); top: ${r.results[0]?.company.name ?? "none"}`, r.totalMatches === 7 && r.results.every((x) => /manthan logistics/i.test(x.company.name)));
+        }
+
+        // Old names
+        {
+          const r = S.searchCompanies(data, "Everline Foods");
+          const top = r.results[0];
+          add("Old name", "Everline Foods", "Quillon Agro India (U91543WB1991PTC100411), matchedField=old_name", `${top?.company.name} (${top?.company.company_number}), field=${top?.matchedField}`, top && top.company.company_number === "U91543WB1991PTC100411" && top.matchedField === "old_name");
+        }
+        {
+          const r = S.searchCompanies(data, "Harbourly Electricals");
+          const found = r.results.find((x) => x.company.company_number === "U16488TG1997PTC100685");
+          add("Old name", "Harbourly Electricals", "Includes Manthan Logistics U16488TG1997PTC100685 with old_name badge", found ? `Found ${found.company.name} (${found.company.company_number}), field=${found.matchedField}` : "Not found", found && found.matchedField === "old_name");
+        }
+        {
+          const r = S.searchCompanies(data, "Udayan Healthcare");
+          const found = r.results.find((x) => x.company.company_number === "U86586MH2014PLC102740");
+          add("Old name", "Udayan Healthcare", "Includes Vasundhra Packaging U86586MH2014PLC102740", found ? `Found ${found.company.name}, field=${found.matchedField}` : "Not found", found && found.matchedField === "old_name");
+        }
+
+        // CIN searches
+        {
+          const r = S.searchCompanies(data, "U91543WB1991PTC100411");
+          add("CIN", "Exact full CIN", "U91543WB1991PTC100411 first (1 hit)", `${r.totalMatches} hit(s); top: ${r.results[0]?.company.company_number}`, r.totalMatches === 1 && r.results[0].company.company_number === "U91543WB1991PTC100411");
+        }
+        {
+          const r = S.searchCompanies(data, "u91543wb1991ptc100411");
+          add("CIN", "Lowercase CIN", "U91543WB1991PTC100411 first", `${r.totalMatches} hit(s); top: ${r.results[0]?.company.company_number}`, r.totalMatches === 1 && r.results[0].company.company_number === "U91543WB1991PTC100411");
+        }
+        {
+          const r = S.searchCompanies(data, "91543WB1991");
+          add("CIN", "Partial CIN (91543WB1991)", "Contains U91543WB1991PTC100411", `${r.totalMatches} hit(s); top: ${r.results[0]?.company.company_number}`, r.results.some((x) => x.company.company_number === "U91543WB1991PTC100411"));
+        }
+        {
+          const r = S.searchCompanies(data, "U91543 WB 1991 PTC 100411");
+          add("CIN", "CIN with spaces", "U91543WB1991PTC100411 first", `${r.totalMatches} hit(s); top: ${r.results[0]?.company.company_number}`, r.totalMatches === 1 && r.results[0].company.company_number === "U91543WB1991PTC100411");
+        }
+
+        // Near-twins
+        {
+          const r = S.searchCompanies(data, "Kaveriya Trading");
+          const hasChem = r.results.some((x) => /chemicals/i.test(x.company.name));
+          add("Near-twins", "Kaveriya Trading", "6 results, no Kaveriya Chemicals above/mixed in", `${r.totalMatches} hit(s); chemicals present=${hasChem}`, r.totalMatches === 6 && !hasChem);
+        }
+        {
+          const r = S.searchCompanies(data, "Chandika Textiles");
+          add("Near-twins", "Chandika Textiles", "5 results", `${r.totalMatches} hit(s)`, r.totalMatches === 5);
+        }
+        {
+          const r = S.searchCompanies(data, "Manthan Logistics");
+          add("Near-twins", "Manthan Logistics", "7 results", `${r.totalMatches} hit(s)`, r.totalMatches === 7);
+        }
+
+        // Edge cases
+        {
+          const r = S.searchCompanies(data, "");
+          add("Edge", "Empty query", "0 results, queryType=empty", `${r.totalMatches} hit(s), type=${r.queryType}`, r.totalMatches === 0 && r.queryType === "empty");
+        }
+        {
+          const r = S.searchCompanies(data, "   ");
+          add("Edge", "Spaces only", "0 results", `${r.totalMatches} hit(s)`, r.totalMatches === 0);
+        }
+        {
+          const r = S.searchCompanies(data, "!!!");
+          add("Edge", "Symbols only (!!!)", "0 results, no crash", `${r.totalMatches} hit(s), type=${r.queryType}`, r.totalMatches === 0);
+        }
+        {
+          const r = S.searchCompanies(data, "zzzzqqqq");
+          add("Edge", "Nonsense (zzzzqqqq)", "0 results", `${r.totalMatches} hit(s)`, r.totalMatches === 0);
+        }
+        {
+          const longQ = "Kaveriya ".repeat(30);
+          const r = S.searchCompanies(data, longQ);
+          add("Edge", "270-char paste", "Handled cleanly without crash", `${r.totalMatches} hit(s)`, typeof r.totalMatches === "number");
+        }
+        {
+          const r = S.searchCompanies(data, "a");
+          add("Edge", "Single char (a)", "0 results (no noisy 1-char match)", `${r.totalMatches} hit(s)`, r.totalMatches === 0);
+        }
+        {
+          const escaped = S.escapeHtml('<img src=x onerror="alert(1)">');
+          add("Security", "XSS escaping", "Tags escaped to entities", escaped, !escaped.includes("<img") && escaped.includes("&lt;img"));
+        }
+
+        const passed = tests.filter((t) => t.ok).length;
+        summaryEl.textContent = `${passed} / ${tests.length} tests passed`;
+        summaryEl.className = passed === tests.length ? "pass" : "fail";
+
+        tbody.innerHTML = tests
+          .map(
+            (t) => `<tr>
+              <td>${S.escapeHtml(t.category)}</td>
+              <td><code>${S.escapeHtml(t.name)}</code></td>
+              <td>${S.escapeHtml(t.expected)}</td>
+              <td>${S.escapeHtml(t.actual)}</td>
+              <td class="${t.ok ? "pass" : "fail"}">${t.ok ? "PASS" : "FAIL"}</td>
+            </tr>`
+          )
+          .join("");
+      } catch (err) {
+        summaryEl.textContent = "Failed to run tests: " + err.message;
+        summaryEl.className = "fail";
+      }
+    })();
+  </script>
+</body>
+</html>

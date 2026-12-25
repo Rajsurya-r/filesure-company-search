@@ -1,33 +1,498 @@
-// FileSure Company Search — Prompt 1: load data/companies.json with loading/error states.
+// FileSure Company Search — Prompt 2: Search engine (plain, explainable vanilla JS)
+// Everything runs locally in the browser over 600 sample company rows.
 
 const DATA_URL = "data/companies.json";
-const statusEl = document.getElementById("status");
-const retryBtn = document.getElementById("retry-btn");
 
-let companies = [];
+// Scoring constants — kept at the top so they are easy to read, tune, and explain live.
+const SCORING = {
+  EXACT_MATCH: 1000,          // Full normalised name matches the query
+  STARTS_WITH: 700,           // Normalised name starts with the query
+  ALL_WORDS_EXACT: 500,       // Every query word matches a whole word (any order)
+  WORD_PREFIX: 350,           // Query word matches the start of a word
+  SUBSTRING: 250,             // Entire query appears somewhere inside the name
+  FUZZY_BASE: 320,            // Base score for typo matches (average per word)
+  FUZZY_PENALTY_PER_EDIT: 55, // Subtracted for each single-letter mistake
+  CIN_EXACT: 1200,            // Exact CIN match
+  CIN_PREFIX: 900,            // Query matches the beginning of the CIN
+  CIN_SUBSTRING: 650,         // Query appears inside the CIN
+  CURRENT_NAME_BONUS: 40,     // Prefer current name slightly over old name
+  ACTIVE_TIEBREAK: 10,        // Tiny tie-break for Active companies (never hides others)
+  SHORTER_NAME_MAX_BONUS: 20, // Slight preference for shorter, closer-length names
+  MIN_SCORE: 180,             // Minimum score to show; drops noise/nonsense
+  MAX_DISPLAY: 50,            // Cap rendered results so the page stays fast
+  MAX_QUERY_LENGTH: 120,      // Protect against huge pasted text
+  DEBOUNCE_MS: 120,           // Wait briefly while typing before re-searching
+};
 
-async function loadCompanies() {
-  statusEl.textContent = "Loading company data…";
-  retryBtn.hidden = true;
+// Legal suffixes removed ONLY for matching (original names are always displayed untouched).
+const LEGAL_SUFFIXES = [
+  "private limited",
+  "pvt limited",
+  "private ltd",
+  "pvt ltd",
+  "limited",
+  "ltd",
+  "llp",
+];
 
-  try {
-    const response = await fetch(DATA_URL);
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const data = await response.json();
-    if (!Array.isArray(data)) {
-      throw new Error("Expected an array of companies");
-    }
-    companies = data;
-    statusEl.textContent = `${companies.length} companies loaded`;
-  } catch (err) {
-    console.error("Failed to load companies:", err);
-    statusEl.textContent =
-      "Couldn't load company list. Please refresh or click Retry. (Note: open via START.bat or a local HTTP server, not file://)";
-    retryBtn.hidden = false;
-  }
+// ---------- Pure helpers (safe to reuse in tests/search-tests.html) ----------
+
+function escapeHtml(text) {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
-retryBtn.addEventListener("click", loadCompanies);
-loadCompanies();
+function normalizeBase(text) {
+  return String(text ?? "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripLegalSuffix(normalized) {
+  let result = normalized;
+  for (const suffix of LEGAL_SUFFIXES) {
+    const pattern = new RegExp(`(?:^|\\s)${suffix}$`);
+    if (pattern.test(result)) {
+      const stripped = result.replace(pattern, "").trim();
+      if (stripped.length > 0) {
+        result = stripped;
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+function normalizeForMatch(text) {
+  return stripLegalSuffix(normalizeBase(text));
+}
+
+function normalizeCin(text) {
+  return String(text ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+}
+
+// Detect CIN-like queries: alphanumeric (ignoring spaces/hyphens), length >= 6, contains at least one digit.
+function isCinLikeQuery(rawQuery) {
+  const cleaned = normalizeCin(rawQuery);
+  if (cleaned.length < 6) return false;
+  if (!/\d/.test(cleaned)) return false;
+  // Allow only letters, digits, spaces, hyphens, slashes in the original query
+  const strippedNoise = String(rawQuery ?? "").replace(/[\s\-_/]/g, "");
+  return /^[A-Za-z0-9]+$/.test(strippedNoise);
+}
+
+// Damerau-Levenshtein distance: counts single-letter edits (insert, delete, substitute)
+// plus adjacent letter swaps (transpositions like "Mnahtan" -> "Manthan" count as 1).
+function damerauLevenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (a === b) return 0;
+  if (m === 0) return n;
+  if (n === 0) return m;
+
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1][j] + 1,      // deletion
+        dp[i][j - 1] + 1,      // insertion
+        dp[i - 1][j - 1] + cost // substitution
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1); // transposition
+      }
+      dp[i][j] = val;
+    }
+  }
+  return dp[m][n];
+}
+
+// Allowed typo distance scales with word length so short words don't create noisy matches.
+function maxEditDistanceForWord(word) {
+  if (word.length < 4) return 0;
+  if (word.length <= 6) return 1;
+  return 2;
+}
+
+// Precompute normalised fields once at load time for fast searching.
+function prepareCompanies(rawList) {
+  return rawList.map((company) => {
+    const normName = normalizeForMatch(company.name);
+    const normOldName = normalizeForMatch(company.old_name);
+    return {
+      ...company,
+      _cin: normalizeCin(company.company_number),
+      _normName: normName,
+      _normNameFull: normalizeBase(company.name),
+      _nameTokens: normName ? normName.split(" ") : [],
+      _normOldName: normOldName,
+      _normOldNameFull: normalizeBase(company.old_name),
+      _oldNameTokens: normOldName ? normOldName.split(" ") : [],
+    };
+  });
+}
+
+// Score one company field (either current name or old name) against the normalised query.
+function scoreTextField(normQuery, queryTokens, normTarget, normTargetFull, targetTokens) {
+  if (!normTarget || !normQuery) return null;
+
+  const isExact = normTarget === normQuery || normTargetFull === normQuery;
+  if (isExact) {
+    return {
+      score: SCORING.EXACT_MATCH,
+      matchType: "exact",
+      matchedTokens: queryTokens.slice(),
+      reason: "Exact name match",
+    };
+  }
+
+  // Starts-with match on full normalised name
+  if (normTarget.startsWith(normQuery)) {
+    const allWhole = queryTokens.every((qt) => targetTokens.includes(qt));
+    return {
+      score: SCORING.STARTS_WITH + (allWhole ? 60 : 0),
+      matchType: "starts_with",
+      matchedTokens: queryTokens.slice(),
+      reason: "Name starts with your search",
+    };
+  }
+
+  // Match each query word against target words (exact > prefix > fuzzy)
+  let exactWordCount = 0;
+  let prefixWordCount = 0;
+  let fuzzyWordCount = 0;
+  let totalEdits = 0;
+  const matchedTokens = [];
+
+  for (const qt of queryTokens) {
+    let bestWordMatch = null; // { kind: "exact"|"prefix"|"fuzzy", dist: number, token: string }
+
+    for (const tt of targetTokens) {
+      if (tt === qt) {
+        bestWordMatch = { kind: "exact", dist: 0, token: tt };
+        break;
+      }
+      if (tt.startsWith(qt)) {
+        if (!bestWordMatch || bestWordMatch.kind === "fuzzy") {
+          bestWordMatch = { kind: "prefix", dist: 0, token: tt };
+        }
+        continue;
+      }
+      const maxDist = maxEditDistanceForWord(qt);
+      if (maxDist > 0 && Math.abs(tt.length - qt.length) <= maxDist) {
+        const dist = damerauLevenshtein(qt, tt);
+        if (dist <= maxDist) {
+          if (
+            !bestWordMatch ||
+            (bestWordMatch.kind === "fuzzy" && dist < bestWordMatch.dist)
+          ) {
+            bestWordMatch = { kind: "fuzzy", dist, token: tt };
+          }
+        }
+      }
+    }
+
+    if (bestWordMatch) {
+      matchedTokens.push(bestWordMatch.token);
+      if (bestWordMatch.kind === "exact") exactWordCount++;
+      else if (bestWordMatch.kind === "prefix") prefixWordCount++;
+      else {
+        fuzzyWordCount++;
+        totalEdits += bestWordMatch.dist;
+      }
+    }
+  }
+
+  const matchedCount = exactWordCount + prefixWordCount + fuzzyWordCount;
+
+  // For single-word or 2-word queries, require all query words to match so near-twins stay clean.
+  // For longer queries (3+ words), allow at most 1 missing word? Actually require full coverage
+  // when query is 2 words (e.g. "Kaveriya Trading" must return 6, not Kaveriya Chemicals).
+  const requiredWords =
+    queryTokens.length <= 2 ? queryTokens.length : Math.ceil(queryTokens.length * 0.75);
+
+  if (matchedCount >= requiredWords && matchedCount > 0) {
+    const coverage = matchedCount / queryTokens.length;
+    if (exactWordCount === queryTokens.length) {
+      return {
+        score: SCORING.ALL_WORDS_EXACT + Math.round(coverage * 40),
+        matchType: "all_words",
+        matchedTokens,
+        reason: "All search words matched",
+      };
+    }
+    if (fuzzyWordCount === 0 && prefixWordCount > 0) {
+      return {
+        score: SCORING.WORD_PREFIX + Math.round(coverage * 40) + exactWordCount * 20,
+        matchType: "prefix",
+        matchedTokens,
+        reason: "Matched beginning of words",
+      };
+    }
+    if (fuzzyWordCount > 0) {
+      const score =
+        SCORING.FUZZY_BASE +
+        exactWordCount * 35 +
+        prefixWordCount * 20 -
+        totalEdits * SCORING.FUZZY_PENALTY_PER_EDIT +
+        Math.round(coverage * 30);
+      return {
+        score,
+        matchType: "fuzzy",
+        matchedTokens,
+        reason: `Close spelling match (${totalEdits} letter ${totalEdits === 1 ? "change" : "changes"})`,
+      };
+    }
+  }
+
+  // Fallback substring match for short/partial queries (e.g. "verlin", or single fragments)
+  if (normQuery.length >= 2 && normTarget.includes(normQuery)) {
+    return {
+      score: SCORING.SUBSTRING,
+      matchType: "substring",
+      matchedTokens: [normQuery],
+      reason: "Matched part of the name",
+    };
+  }
+
+  return null;
+}
+
+// Main search function. Returns { queryType, totalMatches, results } (results already sorted).
+function searchCompanies(preparedList, rawQuery) {
+  const truncatedQuery = String(rawQuery ?? "").slice(0, SCORING.MAX_QUERY_LENGTH).trim();
+  if (!truncatedQuery) {
+    return { queryType: "empty", totalMatches: 0, results: [] };
+  }
+
+  // 1. CIN path
+  if (isCinLikeQuery(truncatedQuery)) {
+    const cinQuery = normalizeCin(truncatedQuery);
+    const hits = [];
+    for (const company of preparedList) {
+      let score = 0;
+      let matchType = "";
+      let reason = "";
+      if (company._cin === cinQuery) {
+        score = SCORING.CIN_EXACT;
+        matchType = "cin_exact";
+        reason = "Exact CIN match";
+      } else if (company._cin.startsWith(cinQuery)) {
+        score = SCORING.CIN_PREFIX;
+        matchType = "cin_prefix";
+        reason = "CIN starts with your search";
+      } else if (company._cin.includes(cinQuery)) {
+        score = SCORING.CIN_SUBSTRING;
+        matchType = "cin_substring";
+        reason = "Matched part of the CIN";
+      }
+      if (score > 0) {
+        hits.push({
+          company,
+          score: score + (company.status === "Active" ? SCORING.ACTIVE_TIEBREAK : 0),
+          matchedField: "cin",
+          matchType,
+          matchedTokens: [cinQuery],
+          reason,
+        });
+      }
+    }
+    hits.sort((a, b) => b.score - a.score || a.company.name.localeCompare(b.company.name));
+    return {
+      queryType: "cin",
+      totalMatches: hits.length,
+      results: hits,
+    };
+  }
+
+  // 2. Name / old-name path
+  const normQuery = normalizeForMatch(truncatedQuery);
+  if (!normQuery) {
+    return { queryType: "symbols", totalMatches: 0, results: [] };
+  }
+  if (normQuery.length < 2) {
+    return { queryType: "too_short", totalMatches: 0, results: [] };
+  }
+  const queryTokens = [...new Set(normQuery.split(" ").filter(Boolean))].slice(0, 12);
+  const hits = [];
+
+  for (const company of preparedList) {
+    const nameMatch = scoreTextField(
+      normQuery,
+      queryTokens,
+      company._normName,
+      company._normNameFull,
+      company._nameTokens
+    );
+    const oldMatch = company._normOldName
+      ? scoreTextField(
+          normQuery,
+          queryTokens,
+          company._normOldName,
+          company._normOldNameFull,
+          company._oldNameTokens
+        )
+      : null;
+
+    let best = null;
+    if (nameMatch) {
+      best = {
+        ...nameMatch,
+        matchedField: "name",
+        score: nameMatch.score + SCORING.CURRENT_NAME_BONUS,
+      };
+    }
+    if (oldMatch) {
+      const oldCandidate = {
+        ...oldMatch,
+        matchedField: "old_name",
+        score: oldMatch.score,
+        reason: `Matched old name (${oldMatch.reason.toLowerCase()})`,
+      };
+      if (!best || oldCandidate.score > best.score) {
+        best = oldCandidate;
+      }
+    }
+
+    if (!best) continue;
+
+    // Tiny tie-breaks: shorter closer-length name + Active status (never hides non-Active)
+    const targetLen =
+      best.matchedField === "old_name" ? company._normOldName.length : company._normName.length;
+    const lenBonus = Math.max(0, SCORING.SHORTER_NAME_MAX_BONUS - Math.round(targetLen / 3));
+    const activeBonus = company.status === "Active" ? SCORING.ACTIVE_TIEBREAK : 0;
+    const finalScore = best.score + lenBonus + activeBonus;
+
+    if (finalScore >= SCORING.MIN_SCORE) {
+      hits.push({
+        company,
+        score: finalScore,
+        matchedField: best.matchedField,
+        matchType: best.matchType,
+        matchedTokens: best.matchedTokens,
+        reason: best.reason,
+      });
+    }
+  }
+
+  hits.sort((a, b) => b.score - a.score || a.company.name.localeCompare(b.company.name));
+  return {
+    queryType: "name",
+    totalMatches: hits.length,
+    results: hits,
+  };
+}
+
+// Expose pure engine for tests/search-tests.html and Node checks.
+globalThis.FileSureSearch = {
+  SCORING,
+  escapeHtml,
+  normalizeBase,
+  stripLegalSuffix,
+  normalizeForMatch,
+  normalizeCin,
+  isCinLikeQuery,
+  damerauLevenshtein,
+  prepareCompanies,
+  searchCompanies,
+};
+
+// ---------- Minimal UI wiring for Prompt 2 ----------
+
+function initApp() {
+  const statusEl = document.getElementById("status");
+  const retryBtn = document.getElementById("retry-btn");
+  const searchInput = document.getElementById("search-input");
+  const resultsEl = document.getElementById("results");
+  if (!statusEl || !retryBtn) return;
+
+  let preparedCompanies = [];
+  let debounceTimer = null;
+
+  function renderResults(query) {
+    if (!searchInput || !resultsEl) return;
+    if (!query.trim()) {
+      statusEl.textContent = `${preparedCompanies.length} companies loaded. Type a name, old name, or CIN above.`;
+      resultsEl.innerHTML = "";
+      return;
+    }
+
+    const { queryType, totalMatches, results } = searchCompanies(preparedCompanies, query);
+    if (queryType === "too_short") {
+      statusEl.textContent = "Type at least 2 characters to search.";
+      resultsEl.innerHTML = "";
+      return;
+    }
+    if (totalMatches === 0) {
+      statusEl.textContent = `No companies matched "${query}".`;
+      resultsEl.innerHTML = "";
+      return;
+    }
+
+    const shown = results.slice(0, SCORING.MAX_DISPLAY);
+    const capNote =
+      totalMatches > SCORING.MAX_DISPLAY
+        ? ` (showing top ${SCORING.MAX_DISPLAY})`
+        : "";
+    statusEl.textContent = `${totalMatches} companies match${capNote}`;
+
+    resultsEl.innerHTML = shown
+      .map((item) => {
+        const c = item.company;
+        const oldLine = c.old_name
+          ? ` | Formerly: ${escapeHtml(c.old_name)}`
+          : "";
+        return `<li><strong>${escapeHtml(c.name)}</strong> [${escapeHtml(item.matchedField)}, score ${item.score}] — ${escapeHtml(c.company_number)} | ${escapeHtml(c.state)} | ${escapeHtml(c.status)}${oldLine}</li>`;
+      })
+      .join("");
+  }
+
+  async function loadCompanies() {
+    statusEl.textContent = "Loading company data…";
+    retryBtn.hidden = true;
+
+    try {
+      const response = await fetch(DATA_URL);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!Array.isArray(data)) throw new Error("Expected an array of companies");
+      preparedCompanies = prepareCompanies(data);
+      statusEl.textContent = `${preparedCompanies.length} companies loaded`;
+      if (searchInput && searchInput.value.trim()) {
+        renderResults(searchInput.value);
+      }
+    } catch (err) {
+      console.error("Failed to load companies:", err);
+      statusEl.textContent =
+        "Couldn't load company list. Please refresh or click Retry.";
+      retryBtn.hidden = false;
+    }
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => renderResults(searchInput.value), SCORING.DEBOUNCE_MS);
+    });
+  }
+
+  retryBtn.addEventListener("click", loadCompanies);
+  loadCompanies();
+}
+
+if (typeof document !== "undefined") {
+  initApp();
+}
